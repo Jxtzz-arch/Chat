@@ -63,31 +63,31 @@ function save() {
 }
 save();
 
-let conn = null;     // live connection
+const conns = {};    // one connection per friend
 let current = null;  // friend code of the chat on screen
 const PREFIX = 'simplechat-';
 const chatFor = code => data.chats[code] || (data.chats[code] = { name: code, messages: [] });
 
 function render() {
   const open = current !== null;
-  const live = !!(conn && conn.open && conn.peer === PREFIX + current);
   $('bar').hidden = $('log').hidden = $('form').hidden = !open;
   $('list').hidden = $('code').hidden = $('join').hidden = open;
-  $('send').disabled = !live;
+  $('send').disabled = !open;
   if (open) {
     const chat = chatFor(current);
     $('name').textContent = chat.name;
     $('log').replaceChildren(...chat.messages.map(m => {
       const div = document.createElement('div');
       div.className = m.mine ? 'msg me' : 'msg';
-      div.textContent = m.text;
+      div.textContent = m.pending ? m.text + ' (waiting to send)' : m.text;
       return div;
     }));
+    if (chat.unread) { chat.unread = false; save(); }
     $('log').scrollTop = $('log').scrollHeight;
   } else {
     $('list').replaceChildren(...Object.keys(data.chats).map(code => {
       const b = document.createElement('button');
-      b.textContent = data.chats[code].name;
+      b.textContent = data.chats[code].name + (data.chats[code].unread ? ' (new message)' : '');
       b.onclick = () => connect(code);
       return b;
     }));
@@ -104,60 +104,74 @@ if (typeof Peer === 'undefined') {
 const peer = new Peer(PREFIX + data.code);
 
 function setup(c) {
-  conn = c;
   const code = c.peer.slice(PREFIX.length);
+  c.started = Date.now();
+  conns[code] = c;
   c.on('open', () => {
-    if (conn !== c) return;
-    current = code;
     chatFor(code);
     save();
-    setStatus('Connected. Your code is ' + data.code);
+    showCode();
+    flush(code);
     render();
   });
   c.on('data', msg => {
-    if (conn !== c) return;
-    chatFor(code).messages.push({ text: String(msg), mine: false });
+    if (!msg || !msg.id) return;
+    const chat = chatFor(code);
+    if (msg.ack) {
+      const sent = chat.messages.find(m => m.mine && m.id === msg.id);
+      if (sent) sent.pending = false;
+    } else {
+      c.send({ ack: true, id: msg.id });
+      if (!chat.messages.some(m => !m.mine && m.id === msg.id)) {
+        chat.messages.push({ id: msg.id, text: String(msg.text), mine: false });
+        chat.unread = current !== code;
+      }
+    }
     save();
     render();
   });
-  c.on('close', () => {
-    if (conn !== c) return;
-    conn = null;
-    setStatus('Your friend left. Your code is ' + data.code);
-    render();
-  });
+  c.on('close', () => { if (conns[code] === c) delete conns[code]; });
 }
 
-function leave() {
-  const old = conn;
-  conn = null;
-  if (old) old.close();
+// Send anything not yet confirmed
+function flush(code) {
+  const c = conns[code];
+  if (!c || !c.open) return;
+  chatFor(code).messages.filter(m => m.pending).forEach(m => c.send({ id: m.id, text: m.text }));
+}
+
+function dial(code) {
+  if (peer.disconnected) return peer.reconnect();
+  if (conns[code]) conns[code].close();
+  setup(peer.connect(PREFIX + code, { reliable: true }));
 }
 
 function connect(code) {
-  leave();
-  if (data.chats[code]) current = code;
+  current = code;
+  chatFor(code);
+  save();
+  showCode();
   render();
-  if (peer.disconnected) peer.reconnect();
-  setStatus('Connecting…');
-  setup(peer.connect(PREFIX + code, { reliable: true }));
+  if (!conns[code] || !conns[code].open) dial(code);
 }
+
+// Retry every 10 seconds while messages are waiting
+setInterval(() => {
+  if (!peer.open) return;
+  Object.keys(data.chats).forEach(code => {
+    if (!data.chats[code].messages.some(m => m.pending)) return;
+    const c = conns[code];
+    if (!c || Date.now() - c.started > 9000) dial(code);
+  });
+}, 10000);
 
 peer.on('open', () => { $('join').disabled = false; showCode(); });
 peer.on('disconnected', () => setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 2000));
 
-peer.on('connection', c => {
-  const code = c.peer.slice(PREFIX.length);
-  // Busy: in a live chat, or reading a different old chat
-  if ((conn && conn.open) || (current !== null && current !== code)) {
-    c.on('open', () => c.close());
-    return;
-  }
-  setup(c);
-});
+peer.on('connection', setup);
 
 peer.on('error', err => {
-  if (err.type === 'peer-unavailable') setStatus('That person isn’t online. Your code is ' + data.code);
+  if (err.type === 'peer-unavailable') setStatus('That person isn’t online yet. Your code is ' + data.code);
   else setStatus('Connection problem (' + err.type + '). Reload the page.');
 });
 
@@ -168,7 +182,7 @@ $('join').onclick = () => {
   connect(code);
 };
 
-$('exit').onclick = () => { leave(); current = null; showCode(); render(); };
+$('exit').onclick = () => { current = null; showCode(); render(); };
 
 $('rename').onclick = () => {
   const name = prompt('Name for this chat', chatFor(current).name);
@@ -178,10 +192,11 @@ $('rename').onclick = () => {
 $('form').onsubmit = e => {
   e.preventDefault();
   const text = $('text').value.trim();
-  if (!text || !conn || !conn.open) return;
-  conn.send(text);
-  chatFor(current).messages.push({ text, mine: true });
+  if (!text || current === null) return;
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  chatFor(current).messages.push({ id, text, mine: true, pending: true });
   save();
+  flush(current);
   $('text').value = '';
   render();
 };
