@@ -10,6 +10,11 @@
     :root { --bg:#121a22; --card:#1b2631; --text:#e8eef4; --mine:#23756d; --theirs:#2a3847; --line:#3a4a5b; color-scheme:dark; }
   }
   * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  #bar { width:100%; display:flex; gap:8px; align-items:center; }
+  #name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #list { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
+  #list button { flex-shrink:0; text-align:left; background:var(--theirs); color:var(--text); }
   body { margin:0; height:100dvh; display:flex; justify-content:center; background:var(--bg); color:var(--text); font:16px system-ui, sans-serif; }
   main { width:100%; max-width:480px; display:flex; flex-direction:column; background:var(--card); }
   header, form { padding:12px; display:flex; gap:8px; flex-wrap:wrap; }
@@ -30,9 +35,15 @@
     <p id="status">Getting your code…</p>
     <input id="code" placeholder="Friend’s code" aria-label="Friend’s code">
     <button id="join" disabled>Connect</button>
+    <div id="bar" hidden>
+      <button id="exit">Exit chat</button>
+      <strong id="name"></strong>
+      <button id="rename">Rename</button>
+    </div>
   </header>
-  <div id="log" aria-live="polite"></div>
-  <form id="form">
+  <div id="list"></div>
+  <div id="log" aria-live="polite" hidden></div>
+  <form id="form" hidden>
     <input id="text" placeholder="Type a message" aria-label="Message" autocomplete="off">
     <button id="send" disabled>Send</button>
   </form>
@@ -41,62 +52,127 @@
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const myCode = Math.random().toString(36).slice(2, 8);
-if (typeof Peer === 'undefined') {
-  $('status').textContent = 'The chat library didn’t load. Download this file, open it in Chrome, Edge or Safari, and check your internet.';
-  throw new Error('PeerJS not loaded');
-}
-const peer = new Peer('simplechat-' + myCode);
-let conn = null;
-
 const setStatus = t => $('status').textContent = t;
 
-function addMessage(text, mine) {
-  const div = document.createElement('div');
-  div.className = mine ? 'msg me' : 'msg';
-  div.textContent = text;
-  $('log').appendChild(div);
-  $('log').scrollTop = $('log').scrollHeight;
+// Saved on this device only
+let data = { code: Math.random().toString(36).slice(2, 8), chats: {} };
+try { data = JSON.parse(localStorage.getItem('simplechat')) || data; } catch (e) {}
+function save() {
+  try { localStorage.setItem('simplechat', JSON.stringify(data)); }
+  catch (e) { setStatus('This browser can’t save your chats.'); }
 }
+save();
+
+let conn = null;     // live connection
+let current = null;  // friend code of the chat on screen
+const PREFIX = 'simplechat-';
+const chatFor = code => data.chats[code] || (data.chats[code] = { name: code, messages: [] });
+
+function render() {
+  const open = current !== null;
+  const live = !!(conn && conn.open && conn.peer === PREFIX + current);
+  $('bar').hidden = $('log').hidden = $('form').hidden = !open;
+  $('list').hidden = $('code').hidden = $('join').hidden = open;
+  $('send').disabled = !live;
+  if (open) {
+    const chat = chatFor(current);
+    $('name').textContent = chat.name;
+    $('log').replaceChildren(...chat.messages.map(m => {
+      const div = document.createElement('div');
+      div.className = m.mine ? 'msg me' : 'msg';
+      div.textContent = m.text;
+      return div;
+    }));
+    $('log').scrollTop = $('log').scrollHeight;
+  } else {
+    $('list').replaceChildren(...Object.keys(data.chats).map(code => {
+      const b = document.createElement('button');
+      b.textContent = data.chats[code].name;
+      b.onclick = () => connect(code);
+      return b;
+    }));
+  }
+}
+
+function showCode() { setStatus('Your code is ' + data.code); }
+
+if (typeof Peer === 'undefined') {
+  render();
+  setStatus('The chat library didn’t load. Check your internet and reload.');
+  throw new Error('PeerJS not loaded');
+}
+const peer = new Peer(PREFIX + data.code);
 
 function setup(c) {
   conn = c;
+  const code = c.peer.slice(PREFIX.length);
   c.on('open', () => {
-    setStatus('Connected. Say hello!');
-    $('send').disabled = false;
-    $('join').disabled = true;
+    if (conn !== c) return;
+    current = code;
+    chatFor(code);
+    save();
+    setStatus('Connected. Your code is ' + data.code);
+    render();
   });
-  c.on('data', data => addMessage(String(data), false));
+  c.on('data', msg => {
+    if (conn !== c) return;
+    chatFor(code).messages.push({ text: String(msg), mine: false });
+    save();
+    render();
+  });
   c.on('close', () => {
+    if (conn !== c) return;
     conn = null;
-    setStatus('Chat ended. Your code is ' + myCode);
-    $('send').disabled = true;
-    $('join').disabled = false;
+    setStatus('Your friend left. Your code is ' + data.code);
+    render();
   });
 }
 
-peer.on('open', () => {
-  setStatus('Your code is ' + myCode + '. Share it, or enter your friend’s code.');
-  $('join').disabled = false;
-});
+function leave() {
+  const old = conn;
+  conn = null;
+  if (old) old.close();
+}
 
-// Someone entered our code (only one friend at a time)
+function connect(code) {
+  leave();
+  if (data.chats[code]) current = code;
+  render();
+  if (peer.disconnected) peer.reconnect();
+  setStatus('Connecting…');
+  setup(peer.connect(PREFIX + code, { reliable: true }));
+}
+
+peer.on('open', () => { $('join').disabled = false; showCode(); });
+peer.on('disconnected', () => setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 2000));
+
 peer.on('connection', c => {
-  if (conn && conn.open) { c.on('open', () => c.close()); return; }
+  const code = c.peer.slice(PREFIX.length);
+  // Busy: in a live chat, or reading a different old chat
+  if ((conn && conn.open) || (current !== null && current !== code)) {
+    c.on('open', () => c.close());
+    return;
+  }
   setup(c);
 });
 
 peer.on('error', err => {
-  setStatus(err.type === 'peer-unavailable'
-    ? 'No one found with that code. Check it and try again. Yours is ' + myCode
-    : 'Connection problem (' + err.type + '). Reload the page to try again.');
+  if (err.type === 'peer-unavailable') setStatus('That person isn’t online. Your code is ' + data.code);
+  else setStatus('Connection problem (' + err.type + '). Reload the page.');
 });
 
 $('join').onclick = () => {
   const code = $('code').value.trim().toLowerCase();
-  if (!code || code === myCode) return;
-  setStatus('Connecting…');
-  setup(peer.connect('simplechat-' + code, { reliable: true }));
+  if (!code || code === data.code) return;
+  $('code').value = '';
+  connect(code);
+};
+
+$('exit').onclick = () => { leave(); current = null; showCode(); render(); };
+
+$('rename').onclick = () => {
+  const name = prompt('Name for this chat', chatFor(current).name);
+  if (name && name.trim()) { chatFor(current).name = name.trim(); save(); render(); }
 };
 
 $('form').onsubmit = e => {
@@ -104,9 +180,13 @@ $('form').onsubmit = e => {
   const text = $('text').value.trim();
   if (!text || !conn || !conn.open) return;
   conn.send(text);
-  addMessage(text, true);
+  chatFor(current).messages.push({ text, mine: true });
+  save();
   $('text').value = '';
+  render();
 };
+
+render();
 </script>
 </body>
 </html>
