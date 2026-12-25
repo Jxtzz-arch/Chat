@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-person chat</title>
+<style>
+  :root { --bg:#eef2f6; --card:#fff; --text:#18222d; --mine:#1f6f68; --theirs:#e3e9ef; --line:#c9d3dd; color-scheme:light; }
+  @media (prefers-color-scheme:dark) {
+    :root { --bg:#121a22; --card:#1b2631; --text:#e8eef4; --mine:#23756d; --theirs:#2a3847; --line:#3a4a5b; color-scheme:dark; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100dvh; display:flex; justify-content:center; background:var(--bg); color:var(--text); font:16px system-ui, sans-serif; }
+  main { width:100%; max-width:480px; display:flex; flex-direction:column; background:var(--card); }
+  header, form { padding:12px; display:flex; gap:8px; flex-wrap:wrap; }
+  header { border-bottom:1px solid var(--line); }
+  form { border-top:1px solid var(--line); flex-wrap:nowrap; }
+  input { flex:1; min-width:0; padding:10px; border:1px solid var(--line); border-radius:8px; background:transparent; color:inherit; font:inherit; }
+  button { padding:10px 14px; border:0; border-radius:8px; background:var(--mine); color:#fff; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { width:100%; margin:0; font-size:14px; overflow-wrap:anywhere; }
+  #log { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
+  .msg { max-width:80%; padding:8px 12px; border-radius:14px; background:var(--theirs); align-self:flex-start; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .me { background:var(--mine); color:#fff; align-self:flex-end; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p id="status">Getting your code…</p>
+    <input id="code" placeholder="Friend’s code" aria-label="Friend’s code">
+    <button id="join" disabled>Connect</button>
+  </header>
+  <div id="log" aria-live="polite"></div>
+  <form id="form">
+    <input id="text" placeholder="Type a message" aria-label="Message" autocomplete="off">
+    <button id="send" disabled>Send</button>
+  </form>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const myCode = Math.random().toString(36).slice(2, 8);
+if (typeof Peer === 'undefined') {
+  $('status').textContent = 'The chat library didn’t load. Download this file, open it in Chrome, Edge or Safari, and check your internet.';
+  throw new Error('PeerJS not loaded');
+}
+const peer = new Peer('simplechat-' + myCode);
+let conn = null;
+
+const setStatus = t => $('status').textContent = t;
+
+function addMessage(text, mine) {
+  const div = document.createElement('div');
+  div.className = mine ? 'msg me' : 'msg';
+  div.textContent = text;
+  $('log').appendChild(div);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function setup(c) {
+  conn = c;
+  c.on('open', () => {
+    setStatus('Connected. Say hello!');
+    $('send').disabled = false;
+    $('join').disabled = true;
+  });
+  c.on('data', data => addMessage(String(data), false));
+  c.on('close', () => {
+    conn = null;
+    setStatus('Chat ended. Your code is ' + myCode);
+    $('send').disabled = true;
+    $('join').disabled = false;
+  });
+}
+
+peer.on('open', () => {
+  setStatus('Your code is ' + myCode + '. Share it, or enter your friend’s code.');
+  $('join').disabled = false;
+});
+
+// Someone entered our code (only one friend at a time)
+peer.on('connection', c => {
+  if (conn && conn.open) { c.on('open', () => c.close()); return; }
+  setup(c);
+});
+
+peer.on('error', err => {
+  setStatus(err.type === 'peer-unavailable'
+    ? 'No one found with that code. Check it and try again. Yours is ' + myCode
+    : 'Connection problem (' + err.type + '). Reload the page to try again.');
+});
+
+$('join').onclick = () => {
+  const code = $('code').value.trim().toLowerCase();
+  if (!code || code === myCode) return;
+  setStatus('Connecting…');
+  setup(peer.connect('simplechat-' + code, { reliable: true }));
+};
+
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text || !conn || !conn.open) return;
+  conn.send(text);
+  addMessage(text, true);
+  $('text').value = '';
+};
+</script>
+</body>
+</html>
